@@ -1,0 +1,617 @@
+{
+  "name": "YouTube End-to-End Automation",
+  "nodes": [
+    {
+      "id": "f9a2d976-aa9f-4f6f-8b5f-1b1e707c1caf",
+      "name": "Daily Kickoff",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [-1680, -360],
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "hour": 9,
+              "minute": 5
+            }
+          ]
+        },
+        "timezone": "America/Los_Angeles"
+      }
+    },
+    {
+      "id": "0c5a6c46-1fb1-4d46-bdf9-6ca0a34ac447",
+      "name": "Set Channel Persona",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [-1440, -360],
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "channelPersona",
+              "value": "creator focused on tech productivity hacks for solo entrepreneurs"
+            },
+            {
+              "name": "targetAudience",
+              "value": "solopreneurs and indie hackers scaling digital products"
+            },
+            {
+              "name": "callToAction",
+              "value": "Subscribe for weekly AI workflow breakdowns"
+            },
+            {
+              "name": "shotstackTemplateId",
+              "value": "REPLACE_WITH_SHOTSTACK_TEMPLATE_ID"
+            },
+            {
+              "name": "notionDatabaseId",
+              "value": "REPLACE_WITH_NOTION_DATABASE_ID"
+            },
+            {
+              "name": "slackChannel",
+              "value": "#youtube-publishing"
+            }
+          ],
+          "number": [
+            {
+              "name": "maxVideosPerDay",
+              "value": 1
+            }
+          ],
+          "boolean": [
+            {
+              "name": "notifySubscribers",
+              "value": true
+            }
+          ]
+        },
+        "options": {
+          "dotNotation": true
+        }
+      }
+    },
+    {
+      "id": "a95b1a0b-1868-40a0-9f24-3007642fd2f0",
+      "name": "Fetch Trending Topics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [-1200, -360],
+      "parameters": {
+        "method": "GET",
+        "url": "https://www.googleapis.com/youtube/v3/search",
+        "authentication": "none",
+        "queryParametersUi": {
+          "parameter": [
+            {
+              "name": "part",
+              "value": "snippet"
+            },
+            {
+              "name": "eventType",
+              "value": "completed"
+            },
+            {
+              "name": "order",
+              "value": "viewCount"
+            },
+            {
+              "name": "type",
+              "value": "video"
+            },
+            {
+              "name": "maxResults",
+              "value": "15"
+            },
+            {
+              "name": "publishedAfter",
+              "value": "={{$moment().subtract(5, 'days').toISOString()}}"
+            },
+            {
+              "name": "regionCode",
+              "value": "US"
+            },
+            {
+              "name": "videoDuration",
+              "value": "short"
+            },
+            {
+              "name": "videoCategoryId",
+              "value": "28"
+            },
+            {
+              "name": "q",
+              "value": "={{$json.channelPersona}}"
+            },
+            {
+              "name": "key",
+              "value": "={{$env.YOUTUBE_API_KEY}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a81f5aab-0db7-4a0c-9475-6a09b5df8eb3",
+      "name": "Select Best Topic",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [-960, -360],
+      "parameters": {
+        "functionCode": "const items = $json.items || [];\nif (items.length === 0) {\n  throw new Error('No trending topics returned from YouTube API');\n}\nconst scored = items.map((item) => {\n  const stats = item.statistics || {};\n  const viewCount = Number(stats.viewCount || item.viewCount || 0);\n  const likeCount = Number(stats.likeCount || 0);\n  const comments = Number(stats.commentCount || 0);\n  const score = viewCount * 0.6 + likeCount * 3 + comments * 5;\n  return {\n    topic: item.snippet?.title || 'Untitled Idea',\n    summary: item.snippet?.description || '',\n    channel: item.snippet?.channelTitle || '',\n    score,\n    publishedAt: item.snippet?.publishedAt || null,\n    tags: item.snippet?.tags || []\n  };\n});\nscored.sort((a, b) => b.score - a.score);\nconst [primary, ...alternatives] = scored;\nreturn [\n  {\n    json: {\n      selectedTopic: primary,\n      alternates: alternatives.slice(0, 4),\n      ideaGeneratedAt: new Date().toISOString(),\n      persona: $item(0).$node['Set Channel Persona'].json\n    }\n  }\n];"
+      }
+    },
+    {
+      "id": "c5e0dc77-4859-46a7-8667-0d6da1722f0b",
+      "name": "Generate Script",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 2,
+      "position": [-720, -360],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4.1",
+        "systemMessage": "You are an elite YouTube script writer who produces concise, high-retention scripts for videos under 7 minutes.",
+        "messages": [
+          {
+            "content": "Write a YouTube script under 950 words for the idea \"{{$json.selectedTopic.topic}}\". Audience: {{$json.persona.targetAudience}}. Persona voice: {{$json.persona.channelPersona}}. Include:\n- A hook in the first 15 seconds\n- 4-5 high-signal sections with timestamp suggestions\n- Call to action: {{$json.persona.callToAction}}\nReturn JSON with keys: outline (array of sections with title, startTime, narration), fullScript (string) and thumbnailConcept (string).",
+            "role": "user"
+          }
+        ],
+        "responseFormat": "json_object",
+        "temperature": 0.6
+      }
+    },
+    {
+      "id": "f238b99f-07d5-4fd5-8a89-84d2a6817a87",
+      "name": "Generate Metadata",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 2,
+      "position": [-480, -360],
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4.1-mini",
+        "systemMessage": "You craft metadata that maximizes click-through-rate for YouTube videos.",
+        "messages": [
+          {
+            "content": "You are given a script, outline, persona and alternatives.\nPrimary topic: {{$node['Select Best Topic'].json['selectedTopic']['topic']}}\nAlternatives: {{$json.alternates}}\nScript JSON: {{$json}}\nPersona: {{$node['Set Channel Persona'].json.channelPersona}}\nTarget audience: {{$node['Set Channel Persona'].json.targetAudience}}\nCreate JSON with keys title (<= 60 chars), description (2 paragraphs, include CTA), tags (array of 10 keywords), chapters (array with label and time), visibility (one of public|unlisted|private set to public), slackMessage (string summary).",
+            "role": "user"
+          }
+        ],
+        "responseFormat": "json_object",
+        "temperature": 0.5
+      }
+    },
+    {
+      "id": "3ac8a7b9-6bea-4018-954c-7deec8287ad4",
+      "name": "Assemble Metadata",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [-240, -360],
+      "parameters": {
+        "functionCode": "return [\n  {\n    json: {\n      topic: $node['Select Best Topic'].json.selectedTopic,\n      alternatives: $node['Select Best Topic'].json.alternates,\n      outline: $json.outline,\n      fullScript: $json.fullScript,\n      thumbnailConcept: $json.thumbnailConcept,\n      metadata: {\n        title: $node['Generate Metadata'].json.title,\n        description: $node['Generate Metadata'].json.description,\n        tags: $node['Generate Metadata'].json.tags,\n        chapters: $node['Generate Metadata'].json.chapters,\n        visibility: $node['Generate Metadata'].json.visibility || 'public',\n        slackMessage: $node['Generate Metadata'].json.slackMessage,\n        callToAction: $node['Set Channel Persona'].json.callToAction,\n        persona: $node['Set Channel Persona'].json.channelPersona,\n        targetAudience: $node['Set Channel Persona'].json.targetAudience\n      }\n    }\n  }\n];"
+      }
+    },
+    {
+      "id": "ad7da02f-2603-4fdb-9ac4-0230140f0925",
+      "name": "Create Shotstack Render",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [0, -360],
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.shotstack.io/v1/templates/{{$node['Set Channel Persona'].json.shotstackTemplateId}}/render",
+        "authentication": "headerAuth",
+        "queryParametersUi": {
+          "parameter": []
+        },
+        "headersUi": {
+          "header": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.SHOTSTACK_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "jsonParameters": true,
+        "bodyParametersJson": "={{ JSON.stringify({ data: { title: $json.metadata.title, script: $json.fullScript, thumbnail: $json.thumbnailConcept, chapters: $json.metadata.chapters, cta: $json.metadata.callToAction } }) }}"
+      }
+    },
+    {
+      "id": "5c4ec12b-f731-4f72-a34a-7750e78c5fe8",
+      "name": "Capture Render Id",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [240, -360],
+      "parameters": {
+        "functionCode": "const renderId = $json.data?.id || $json.id;\nreturn [\n  {\n    json: {\n      renderId,\n      shotstackResponse: $json\n    }\n  }\n];"
+      }
+    },
+    {
+      "id": "6404bf7a-16ab-4800-87c9-0ec6b8967f35",
+      "name": "Wait 45 Seconds",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [480, -420],
+      "parameters": {
+        "unit": "seconds",
+        "value": 45
+      }
+    },
+    {
+      "id": "7033e14f-2066-4dae-b3d6-6fb0ec295ad7",
+      "name": "Check Render Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [720, -420],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.shotstack.io/v1/render/{{$node['Capture Render Id'].json.renderId}}",
+        "authentication": "headerAuth",
+        "headersUi": {
+          "header": [
+            {
+              "name": "x-api-key",
+              "value": "={{$env.SHOTSTACK_API_KEY}}"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "82d64191-1b7c-4a48-93f4-26f77f2621f4",
+      "name": "Is Render Ready?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [960, -420],
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.data?.status}}",
+              "operation": "equal",
+              "value2": "done"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "93b43aed-9ae2-46c3-8ef9-24a913b6f730",
+      "name": "Download Render",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [1200, -540],
+      "parameters": {
+        "method": "GET",
+        "url": "={{$json.data.outputs[0].url}}",
+        "responseFormat": "file",
+        "binaryProperty": "video",
+        "ignoreSslIssues": true
+      }
+    },
+    {
+      "id": "55ce8fe1-aa31-4832-ad5b-099cab310d10",
+      "name": "Attach Metadata",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1440, -540],
+      "parameters": {
+        "functionCode": "return [\n  {\n    json: {\n      metadata: $node['Assemble Metadata'].json.metadata,\n      topic: $node['Assemble Metadata'].json.topic,\n      outline: $node['Assemble Metadata'].json.outline,\n      fullScript: $node['Assemble Metadata'].json.fullScript\n    },\n    binary: $binary\n  }\n];"
+      }
+    },
+    {
+      "id": "71d8d9e8-4de4-4d58-96fd-82d1d50a1eb2",
+      "name": "Upload to YouTube",
+      "type": "n8n-nodes-base.youtube",
+      "typeVersion": 1,
+      "position": [1680, -540],
+      "parameters": {
+        "operation": "uploadVideo",
+        "binaryProperty": "video",
+        "title": "={{$json.metadata.title}}",
+        "description": "={{$json.metadata.description}}",
+        "additionalFields": {
+          "tags": "={{$json.metadata.tags}}",
+          "privacyStatus": "={{$json.metadata.visibility}}",
+          "defaultLanguage": "en",
+          "madeForKids": false
+        }
+      }
+    },
+    {
+      "id": "1efcb8f4-59ab-45c3-b2fd-9b9db97a3df2",
+      "name": "Prepare Publish Payload",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1920, -540],
+      "parameters": {
+        "functionCode": "const videoId = $json.id || $json.snippet?.resourceId?.videoId || $json.snippet?.id || $json.videoId;\nif (!videoId) {\n  throw new Error('YouTube upload response missing video id');\n}\nreturn [\n  {\n    json: {\n      videoId,\n      url: `https://www.youtube.com/watch?v=${videoId}`,\n      metadata: $node['Attach Metadata'].json.metadata,\n      topic: $node['Attach Metadata'].json.topic,\n      outline: $node['Attach Metadata'].json.outline,\n      fullScript: $node['Attach Metadata'].json.fullScript\n    }\n  }\n];"
+      }
+    },
+    {
+      "id": "dbe9933d-fc68-4db9-89cf-1f45a3dfd6cb",
+      "name": "Post Slack Update",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [2160, -600],
+      "parameters": {
+        "channel": "={{$node['Set Channel Persona'].json.slackChannel}}",
+        "text": "YouTube upload succeeded: *{{$json.metadata.title}}*\nURL: {{$json.url}}\n\n{{$json.metadata.slackMessage}}",
+        "operation": "postMessage"
+      }
+    },
+    {
+      "id": "670ba2da-d007-4a58-98df-92b0e8bbc7f7",
+      "name": "Update Notion Calendar",
+      "type": "n8n-nodes-base.notion",
+      "typeVersion": 1,
+      "position": [2160, -480],
+      "parameters": {
+        "resource": "page",
+        "operation": "create",
+        "databaseId": "={{$node['Set Channel Persona'].json.notionDatabaseId}}",
+        "simple": false,
+        "propertiesUi": {
+          "propertyValues": [
+            {
+              "name": "Name",
+              "value": "={{$json.metadata.title}}",
+              "type": "title"
+            },
+            {
+              "name": "Status",
+              "value": "Scheduled",
+              "type": "select"
+            },
+            {
+              "name": "Publish Date",
+              "value": "={{$now}}",
+              "type": "date"
+            },
+            {
+              "name": "YouTube URL",
+              "value": "={{$json.url}}",
+              "type": "url"
+            },
+            {
+              "name": "Script",
+              "value": "={{$json.fullScript}}",
+              "type": "rich_text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "4df5d357-71eb-4dce-b66a-d8d4dcba5bf8",
+      "name": "Thumbnail Prompt",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [-240, -120],
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "thumbnailPrompt",
+              "value": "Landscape frame, {{$json.topic.topic}} explained. Bright neon blues and oranges, host gesturing to HUD overlay of charts."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily Kickoff": {
+      "main": [
+        [
+          {
+            "node": "Set Channel Persona",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Channel Persona": {
+      "main": [
+        [
+          {
+            "node": "Fetch Trending Topics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Trending Topics": {
+      "main": [
+        [
+          {
+            "node": "Select Best Topic",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Select Best Topic": {
+      "main": [
+        [
+          {
+            "node": "Generate Script",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Script": {
+      "main": [
+        [
+          {
+            "node": "Generate Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Metadata": {
+      "main": [
+        [
+          {
+            "node": "Assemble Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Assemble Metadata": {
+      "main": [
+        [
+          {
+            "node": "Create Shotstack Render",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Thumbnail Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Shotstack Render": {
+      "main": [
+        [
+          {
+            "node": "Capture Render Id",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Capture Render Id": {
+      "main": [
+        [
+          {
+            "node": "Wait 45 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 45 Seconds": {
+      "main": [
+        [
+          {
+            "node": "Check Render Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Render Status": {
+      "main": [
+        [
+          {
+            "node": "Is Render Ready?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Render Ready?": {
+      "main": [
+        [
+          {
+            "node": "Download Render",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait 45 Seconds",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Render": {
+      "main": [
+        [
+          {
+            "node": "Attach Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Metadata": {
+      "main": [
+        [
+          {
+            "node": "Upload to YouTube",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upload to YouTube": {
+      "main": [
+        [
+          {
+            "node": "Prepare Publish Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Publish Payload": {
+      "main": [
+        [
+          {
+            "node": "Post Slack Update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Update Notion Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "errorWorkflow": "",
+    "saveManualExecutions": false,
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "versionId": "7f307443-e12f-4ffa-a2f5-707b57e86823",
+  "id": "12",
+  "meta": {
+    "instanceId": "agentic-e33afdb1"
+  }
+}
